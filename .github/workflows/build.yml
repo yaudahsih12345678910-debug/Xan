@@ -53,7 +53,7 @@ jobs:
 
       - name: Restore signing keystore
         env:
-          KEYSTORE_B64: ${{ secret.KEYSTORE_B64 }}
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
           set -euo pipefail
 
