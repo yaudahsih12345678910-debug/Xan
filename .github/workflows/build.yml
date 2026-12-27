@@ -3,16 +3,18 @@ name: XanTools Android Build
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
+
+permissions:
+  contents: read
 
 jobs:
   build:
+    name: Build and Sign APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
-      - name: Checkout repository
+      - name: Checkout source
         uses: actions/checkout@v4
 
       - name: Setup Java 17
@@ -26,38 +28,79 @@ jobs:
 
       - name: Install Android SDK packages
         run: |
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          sdkmanager --install \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.x'
-
-      - name: Extract XanTools source
+      - name: Locate XanTools source
+        shell: bash
         run: |
-          unzip -q XanTools-sumber-3.0.3.zip -d source
+          set -euo pipefail
 
-      - name: Build XanTools Full
-        working-directory: source/XanTools-3.0.3
+          BUILD_SCRIPT="$(find . -type f -name build.sh \
+            -not -path './.git/*' -print -quit)"
+
+          if [ -z "$BUILD_SCRIPT" ]; then
+            echo "::error::build.sh tidak ditemukan."
+            exit 1
+          fi
+
+          SOURCE_DIR="$(dirname "$BUILD_SCRIPT")"
+          echo "SOURCE_DIR=$SOURCE_DIR" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_PATH"
+
+          echo "Source ditemukan: $SOURCE_DIR"
+
+      - name: Restore signing keystore
         env:
-          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_B64: ${{ secret.KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Secret KEYSTORE_B64 kosong."
+            exit 1
+          fi
+
+          printf '%s' "$KEYSTORE_B64" |
+            base64 --decode > "$RUNNER_TEMP/xantools.keystore"
+
+          test -s "$RUNNER_TEMP/xantools.keystore"
+
+          echo "KEYSTORE=$RUNNER_TEMP/xantools.keystore" \
+            >> "$GITHUB_ENV"
+
+      - name: Build signed APK
+        working-directory: ${{ env.SOURCE_DIR }}
+        env:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KS_PASS: ${{ secrets.KS_PASS }}
           KEY_PASS: ${{ secrets.KEY_PASS }}
         run: |
-          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/xantools.keystore"
-          export ANDROID_HOME="$ANDROID_HOME"
-          export KEYSTORE="$RUNNER_TEMP/xantools.keystore"
+          set -euo pipefail
+
           chmod +x build.sh
           ./build.sh full
 
       - name: Verify APK
-        working-directory: source/XanTools-3.0.3
+        working-directory: ${{ env.SOURCE_DIR }}
         run: |
+          set -euo pipefail
+
+          test -s build/XanTools-full.apk
           python3 verify.py build/XanTools-full.apk
 
-      - name: Upload APK
+      - name: Upload APK and checksum
         uses: actions/upload-artifact@v4
         with:
-          name: XanTools-3.0.3-Full
-          path: source/XanTools-3.0.3/build/XanTools-full.apk
+          name: XanTools-3.0.3-APK
+          path: |
+            ${{ env.SOURCE_DIR }}/build/XanTools-full.apk
+            ${{ env.SOURCE_DIR }}/build/XanTools-full.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Cleanup signing key
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/xantools.keystore"
